@@ -1,0 +1,56 @@
+{
+  "name": "parrotrank",
+  "version": "0.1.0",
+  "description": "Thin B2A CLI for ParrotRank Cloud (live SERP, AI citations, Watchdog) and offline AEO technical audits via aeo-lint.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "parrotrank": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src"
+  },
+  "dependencies": {
+    "aeo-lint": "^0.1.0"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "homepage": "https://parrotrank.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/coduy96/parrotrank-cli.git"
+  },
+  "bugs": {
+    "url": "https://github.com/coduy96/parrotrank-cli/issues"
+  },
+  "keywords": [
+    "parrotrank",
+    "seo",
+    "aeo",
+    "serp",
+    "mcp",
+    "cli",
+    "ai-agents",
+    "claude-code"
+  ],
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "typescript": "^5.8.2"
+  }
+}
