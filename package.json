@@ -1,11 +1,11 @@
 {
   "name": "parrotrank",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Thin B2A CLI for ParrotRank Cloud (live SERP, AI citations, Watchdog) and offline AEO technical audits via aeo-lint.",
   "homepage": "https://parrotrank.com",
   "repository": {
     "type": "git",
-    "url": "https://github.com/coduy96/parrotrank-cli.git"
+    "url": "git+https://github.com/coduy96/parrotrank-cli.git"
   },
   "keywords": [
     "seo",
@@ -27,7 +27,7 @@
     }
   },
   "bin": {
-    "parrotrank": "./dist/cli.js"
+    "parrotrank": "dist/cli.js"
   },
   "files": [
     "dist",
@@ -39,7 +39,7 @@
     "lint": "eslint src"
   },
   "dependencies": {
-    "aeo-lint": "^0.1.0"
+    "aeo-lint": "^0.1.1"
   },
   "engines": {
     "node": ">=22.0.0"

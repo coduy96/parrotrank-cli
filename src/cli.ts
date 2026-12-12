@@ -14,6 +14,7 @@ import { formatJson, formatLocalAuditText, formatToolResponseText } from './form
 export interface CliDeps {
   stdout?: (chunk: string) => void;
   stderr?: (chunk: string) => void;
+  stdin?: () => Promise<string>;
   fetchFn?: typeof fetch;
   env?: NodeJS.ProcessEnv;
   openBrowser?: boolean;
@@ -46,6 +47,7 @@ interface ParsedFlags {
   limit?: number;
   maxCredits?: number;
   apiKey?: string;
+  apiKeyStdin: boolean;
   apiUrl?: string;
   keywords?: string;
   prompts?: string;
@@ -88,11 +90,12 @@ Examples:
   login: `parrotrank login — Authenticate with ParrotRank Cloud
 
 Usage:
-  parrotrank login [--api-key <key>] [--url <api-url>]
+  parrotrank login [--api-key-stdin | --api-key <key>] [--url <api-url>]
 
 Options:
+  --api-key-stdin   Read a static pr_live_... API key from stdin (recommended over --api-key)
   --api-key <key>   Store a static pr_live_... API key directly (0600 credentials.json)
-  --url <api-url>   Override ParrotRank base URL (default: https://parrotrank.com)
+  --url <api-url>   Override ParrotRank base URL (https:// or loopback http://; default: https://parrotrank.com)
   --json            Output JSON result
   --help, -h        Show help
 `,
@@ -176,6 +179,7 @@ function parseArgs(argv: string[]): ParsedFlags {
     strictLighthouse: false,
     aiVol: false,
     watchdog: false,
+    apiKeyStdin: false,
     positionals: [],
   };
 
@@ -287,6 +291,8 @@ function parseArgs(argv: string[]): ParsedFlags {
         arg.slice('--max-credits='.length),
         '--max-credits'
       );
+    } else if (arg === '--api-key-stdin') {
+      parsed.apiKeyStdin = true;
     } else if (arg === '--api-key') {
       parsed.apiKey = takeNext(i, '--api-key');
       i += 1;
@@ -382,8 +388,23 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
   try {
     switch (command) {
       case 'login': {
-        const result = flags.apiKey
-          ? await loginWithApiKey(flags.apiKey, { apiUrl: flags.apiUrl, env })
+        let resolvedApiKey = flags.apiKey;
+        if (flags.apiKeyStdin) {
+          if (deps.stdin) {
+            resolvedApiKey = (await deps.stdin()).trim();
+          } else {
+            const chunks: Buffer[] = [];
+            for await (const chunk of process.stdin) {
+              chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+            }
+            resolvedApiKey = Buffer.concat(chunks).toString('utf8').trim();
+          }
+          if (!resolvedApiKey) {
+            throw new Error('--api-key-stdin received an empty API key.');
+          }
+        }
+        const result = resolvedApiKey
+          ? await loginWithApiKey(resolvedApiKey, { apiUrl: flags.apiUrl, env })
           : await loginWithOAuth({
               apiUrl: flags.apiUrl,
               env,

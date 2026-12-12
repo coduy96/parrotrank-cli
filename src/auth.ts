@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import {
+  assertSafeCliUrl,
   DEFAULT_API_URL,
   normalizeApiUrl,
   saveCredentials,
@@ -42,6 +43,11 @@ interface OAuthTokenResponse {
   error_description?: string;
 }
 
+export interface BrowserOpenSpec {
+  command: string;
+  args: string[];
+}
+
 export function generateCodeVerifier(): string {
   return crypto.randomBytes(32).toString('base64url');
 }
@@ -50,14 +56,57 @@ export function computeS256Challenge(codeVerifier: string): string {
   return crypto.createHash('sha256').update(codeVerifier).digest('base64url');
 }
 
+function hasUnsafeUrlCharacters(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return true;
+  }
+  return /["'`<>|;]/.test(value);
+}
+
+export function validateOAuthEndpointUrl(
+  rawUrl: string,
+  baseApiUrl: string,
+  endpointLabel: string
+): string {
+  const baseParsed = assertSafeCliUrl(baseApiUrl, { allowQueryOrHash: false });
+  const parsed = assertSafeCliUrl(rawUrl, {
+    requireHttpsOnly: baseParsed.protocol === 'https:',
+    allowQueryOrHash: true,
+  });
+  const serialized = parsed.toString();
+  if (hasUnsafeUrlCharacters(serialized)) {
+    throw new Error(`Unsafe characters in OAuth ${endpointLabel}: ${rawUrl}`);
+  }
+  return serialized;
+}
+
+export function getBrowserOpenSpec(
+  targetUrl: string,
+  platform: NodeJS.Platform = process.platform
+): BrowserOpenSpec {
+  const parsed = assertSafeCliUrl(targetUrl, { allowQueryOrHash: true });
+  const safeUrl = parsed.toString();
+  if (hasUnsafeUrlCharacters(safeUrl)) {
+    throw new Error(`Refusing to open browser for unsafe URL: ${targetUrl}`);
+  }
+
+  if (platform === 'darwin') {
+    return { command: 'open', args: [safeUrl] };
+  }
+  if (platform === 'win32') {
+    return { command: 'rundll32', args: ['url.dll,FileProtocolHandler', safeUrl] };
+  }
+  return { command: 'xdg-open', args: [safeUrl] };
+}
+
 function tryOpenBrowser(targetUrl: string): void {
   try {
-    const platform = process.platform;
-    const cmd = platform === 'darwin' ? 'open' : platform === 'win32' ? 'cmd' : 'xdg-open';
-    const args = platform === 'win32' ? ['/c', 'start', '', targetUrl] : [targetUrl];
-    const child = spawn(cmd, args, {
+    const spec = getBrowserOpenSpec(targetUrl);
+    const child = spawn(spec.command, spec.args, {
       stdio: 'ignore',
       detached: true,
+      shell: false,
     });
     child.unref();
   } catch {
@@ -65,7 +114,7 @@ function tryOpenBrowser(targetUrl: string): void {
   }
 }
 
-async function discoverOAuthEndpoints(
+export async function discoverOAuthEndpoints(
   apiUrl: string,
   fetchFn: typeof fetch
 ): Promise<AuthServerMetadata> {
@@ -76,6 +125,7 @@ async function discoverOAuthEndpoints(
     registration_endpoint: `${base}/oauth/register`,
   };
 
+  let data: Partial<AuthServerMetadata> | null = null;
   try {
     const res = await fetchFn(`${base}/.well-known/oauth-authorization-server`, {
       method: 'GET',
@@ -83,15 +133,38 @@ async function discoverOAuthEndpoints(
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) return fallback;
-    const data = (await res.json()) as Partial<AuthServerMetadata>;
-    return {
-      authorization_endpoint: data.authorization_endpoint || fallback.authorization_endpoint,
-      token_endpoint: data.token_endpoint || fallback.token_endpoint,
-      registration_endpoint: data.registration_endpoint || fallback.registration_endpoint,
-    };
+    data = (await res.json()) as Partial<AuthServerMetadata>;
   } catch {
     return fallback;
   }
+
+  if (!data || typeof data !== 'object') {
+    return fallback;
+  }
+
+  return {
+    authorization_endpoint: validateOAuthEndpointUrl(
+      typeof data.authorization_endpoint === 'string' && data.authorization_endpoint.trim()
+        ? data.authorization_endpoint
+        : fallback.authorization_endpoint,
+      base,
+      'authorization_endpoint'
+    ),
+    token_endpoint: validateOAuthEndpointUrl(
+      typeof data.token_endpoint === 'string' && data.token_endpoint.trim()
+        ? data.token_endpoint
+        : fallback.token_endpoint,
+      base,
+      'token_endpoint'
+    ),
+    registration_endpoint: validateOAuthEndpointUrl(
+      typeof data.registration_endpoint === 'string' && data.registration_endpoint.trim()
+        ? data.registration_endpoint
+        : fallback.registration_endpoint,
+      base,
+      'registration_endpoint'
+    ),
+  };
 }
 
 export async function loginWithApiKey(
@@ -144,7 +217,7 @@ export async function loginWithOAuth(options: OAuthLoginOptions = {}): Promise<L
   }
 
   const regJson = (await regRes.json()) as DcrResponse;
-  if (!regJson.client_id) {
+  if (!regJson.client_id || typeof regJson.client_id !== 'string') {
     throw new Error('OAuth client registration response missing client_id.');
   }
 
@@ -162,8 +235,11 @@ export async function loginWithOAuth(options: OAuthLoginOptions = {}): Promise<L
   const server = http.createServer((req, res) => {
     try {
       const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+
       if (reqUrl.pathname !== '/callback') {
         res.statusCode = 404;
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
         res.end('Not found');
         return;
       }
@@ -172,8 +248,8 @@ export async function loginWithOAuth(options: OAuthLoginOptions = {}): Promise<L
       if (errorParam) {
         const desc = reqUrl.searchParams.get('error_description') ?? errorParam;
         res.statusCode = 400;
-        res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.end(`<html><body><h1>ParrotRank Login Failed</h1><p>${desc}</p></body></html>`);
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.end(`ParrotRank Login Failed: ${desc}\n`);
         rejectCallback(new Error(`OAuth authorization failed: ${desc}`));
         return;
       }
@@ -182,8 +258,8 @@ export async function loginWithOAuth(options: OAuthLoginOptions = {}): Promise<L
       const returnedState = reqUrl.searchParams.get('state');
       if (!code || returnedState !== state) {
         res.statusCode = 400;
-        res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.end('<html><body><h1>Invalid OAuth state or missing code</h1></body></html>');
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.end('Invalid OAuth state or missing authorization code.\n');
         rejectCallback(new Error('OAuth callback received invalid state or missing authorization code.'));
         return;
       }
@@ -226,7 +302,11 @@ export async function loginWithOAuth(options: OAuthLoginOptions = {}): Promise<L
   authUrl.searchParams.set('code_challenge', codeChallenge);
   authUrl.searchParams.set('code_challenge_method', 'S256');
 
-  const authorizeUrlString = authUrl.toString();
+  const authorizeUrlString = validateOAuthEndpointUrl(
+    authUrl.toString(),
+    apiUrl,
+    'authorization_endpoint'
+  );
   if (options.onAuthorizeUrl) {
     options.onAuthorizeUrl(authorizeUrlString);
   } else {

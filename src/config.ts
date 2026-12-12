@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,10 +23,61 @@ export interface ResolvedAuthConfig {
   credentials: StoredCredentials | null;
 }
 
+export function isLoopbackHostname(hostname: string): boolean {
+  const clean = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  return clean === '127.0.0.1' || clean === 'localhost' || clean === '::1';
+}
+
+function hasControlOrWhitespace(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export function assertSafeCliUrl(
+  rawUrl: string,
+  options: { requireHttpsOnly?: boolean; allowQueryOrHash?: boolean } = {}
+): URL {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || hasControlOrWhitespace(trimmed)) {
+    throw new Error(`Invalid URL: ${rawUrl}`);
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`Invalid URL: ${rawUrl}`);
+  }
+
+  if (parsed.username || parsed.password) {
+    throw new Error('URLs with embedded credentials are not allowed.');
+  }
+
+  const isHttps = parsed.protocol === 'https:';
+  const isLoopbackHttp =
+    parsed.protocol === 'http:' && !options.requireHttpsOnly && isLoopbackHostname(parsed.hostname);
+
+  if (!isHttps && !isLoopbackHttp) {
+    throw new Error(
+      `Refusing insecure or unsupported URL "${rawUrl}". Only https:// URLs (or http:// on localhost/127.0.0.1) are allowed.`
+    );
+  }
+
+  if (!options.allowQueryOrHash && (parsed.search || parsed.hash)) {
+    throw new Error(`API base URL must not contain query parameters or fragments: ${rawUrl}`);
+  }
+
+  return parsed;
+}
+
 export function normalizeApiUrl(url: string | undefined): string {
   const trimmed = (url ?? '').trim();
   if (!trimmed) return DEFAULT_API_URL;
-  return trimmed.replace(/\/+$/, '');
+  const parsed = assertSafeCliUrl(trimmed, { allowQueryOrHash: false });
+  return parsed.toString().replace(/\/+$/, '');
 }
 
 export function getConfigDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -74,16 +126,33 @@ export async function saveCredentials(
   const configDir = getConfigDir(env);
   const credPath = path.join(configDir, 'credentials.json');
   await fs.mkdir(configDir, { recursive: true, mode: 0o700 });
+  await fs.chmod(configDir, 0o700);
+
   const normalized: StoredCredentials = {
     ...creds,
     api_url: normalizeApiUrl(creds.api_url),
     updated_at: creds.updated_at || new Date().toISOString(),
   };
-  await fs.writeFile(credPath, `${JSON.stringify(normalized, null, 2)}\n`, {
-    encoding: 'utf8',
-    mode: 0o600,
-  });
-  await fs.chmod(credPath, 0o600);
+
+  const payload = `${JSON.stringify(normalized, null, 2)}\n`;
+  const tmpPath = path.join(
+    configDir,
+    `.credentials.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
+  );
+
+  try {
+    await fs.writeFile(tmpPath, payload, {
+      encoding: 'utf8',
+      mode: 0o600,
+      flag: 'wx',
+    });
+    await fs.chmod(tmpPath, 0o600);
+    await fs.rename(tmpPath, credPath);
+  } catch (err) {
+    await fs.unlink(tmpPath).catch(() => undefined);
+    throw err;
+  }
+
   return credPath;
 }
 
