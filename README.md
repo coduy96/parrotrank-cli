@@ -17,7 +17,7 @@ npx parrotrank login
 parrotrank audit https://example.com --json
 parrotrank serp "best ai seo mcp" --domain example.com --max-credits 3 --json
 parrotrank aeo "best seo mcp for claude code" --domain example.com --json
-parrotrank gap example.com --competitors ahrefs.com semrush.com --json
+parrotrank gap example.com --vs ahrefs.com,semrush.com --json
 parrotrank job <job_id> --json
 ```
 

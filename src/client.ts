@@ -90,19 +90,23 @@ export function estimateToolCredits(
     case 'serp_rank_check':
       return 1;
     case 'ai_citation_check': {
-      const engines = Array.isArray(params.engines)
-        ? (params.engines as string[])
-        : ['chatgpt', 'perplexity', 'google_ai_mode'];
-      if (engines.length <= 1) {
-        const single = engines[0] ?? 'google_ai_mode';
-        return single === 'google_ai_mode' || single === 'gemini' ? 1 : 2;
+      const unique = Array.from(
+        new Set(
+          Array.isArray(params.engines) && params.engines.length > 0
+            ? (params.engines as string[])
+            : ['chatgpt', 'perplexity', 'google_ai_mode']
+        )
+      );
+      if (unique.length <= 1) {
+        const single = unique[0] ?? 'google_ai_mode';
+        return single === 'google_ai_mode' ? 1 : 2;
       }
-      if (engines.length <= 3) return 4;
+      if (unique.length <= 3) return 4;
       return 5;
     }
     case 'keyword_intel': {
-      if (params.mode === 'autocomplete') return 1;
       if (params.include_ai_volume === true) return 14;
+      if (params.mode === 'autocomplete') return 1;
       return 8;
     }
     case 'competitor_gap': {
@@ -227,15 +231,23 @@ export async function callParrotRankTool(
   }
 
   if (res.status === 402) {
-    const reqCredits =
-      typeof json.credits_required === 'number' ? json.credits_required : estimatedCredits;
-    const remCredits = typeof json.credits_remaining === 'number' ? json.credits_remaining : 0;
-    const checkoutUrl =
-      typeof json.checkout_url === 'string' && json.checkout_url.length > 0
-        ? json.checkout_url
+    const errorCode =
+      typeof json.code === 'string'
+        ? json.code
+        : typeof json.error === 'string'
+          ? json.error
+          : undefined;
+    const hasCheckoutUrl = typeof json.checkout_url === 'string' && json.checkout_url.length > 0;
+    if (errorCode === 'INSUFFICIENT_CREDITS' || hasCheckoutUrl) {
+      const reqCredits =
+        typeof json.credits_required === 'number' ? json.credits_required : estimatedCredits;
+      const remCredits = typeof json.credits_remaining === 'number' ? json.credits_remaining : 0;
+      const checkoutUrl = hasCheckoutUrl
+        ? (json.checkout_url as string)
         : `${resolved.apiUrl}/dashboard?topup=true`;
-    const msg = typeof json.message === 'string' ? json.message : undefined;
-    throw new InsufficientCreditsError(reqCredits, remCredits, checkoutUrl, msg);
+      const msg = typeof json.message === 'string' ? json.message : undefined;
+      throw new InsufficientCreditsError(reqCredits, remCredits, checkoutUrl, msg);
+    }
   }
 
   if (!res.ok) {
